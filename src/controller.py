@@ -38,6 +38,7 @@ class TranslationController(QObject):
         self._mouse_drag = None
         self._quitting = False  # 退出标志，worker 线程检查后不再 emit 信号
         self._overlay_dismissed = False  # 用户主动关闭 overlay 后，正在进行的翻译结果不再显示
+        self._keyboard_monitor = None  # 全局键盘监听（Esc 关闭 overlay）
 
         # 应用代理设置
         self._apply_proxy()
@@ -46,6 +47,9 @@ class TranslationController(QObject):
         self.translate_finished.connect(self._show_overlay)
         # 工作线程请求关闭预览边框
         self.hide_preview_requested.connect(self._hide_preview_border)
+
+        # 启动全局键盘监听（Esc 关闭 overlay，替代 keyboard 库的 Esc 钩子）
+        self._init_keyboard_monitor()
 
         # 启动无感自动翻译监听（受 auto_hover_enabled 控制）
         self._init_auto_hover()
@@ -83,6 +87,11 @@ class TranslationController(QObject):
                 self._mouse_drag.stop()
             except Exception:
                 pass
+        if self._keyboard_monitor is not None:
+            try:
+                self._keyboard_monitor.stop()
+            except Exception:
+                pass
         self._hide_preview_border()
         if self._overlay is not None:
             try:
@@ -104,6 +113,18 @@ class TranslationController(QObject):
         self._mouse_drag = MouseDragMonitor()
         self._mouse_drag.drag_rect.connect(self.on_drag_rect)
         self._mouse_drag.start()
+
+    def _init_keyboard_monitor(self) -> None:
+        """初始化全局键盘监听（Esc 关闭 overlay）。
+
+        keyboard 库的 WH_KEYBOARD_LL 钩子会被 Windows 静默卸载，
+        导致按 Esc 没反应。本模块自己实现钩子，与 MouseDragMonitor 同模式，
+        在 Qt 主线程安装，依赖 Qt 事件循环泵消息，长时间稳定。
+        """
+        from src.core.keyboard_hook import KeyboardMonitor
+        self._keyboard_monitor = KeyboardMonitor()
+        self._keyboard_monitor.esc_pressed.connect(self.close_overlay)
+        self._keyboard_monitor.start()
 
     def set_auto_hover_enabled(self, enabled: bool) -> None:
         if self._auto_hover is None:
@@ -185,6 +206,9 @@ class TranslationController(QObject):
         if self._overlay_display_timer is not None:
             self._overlay_display_timer.stop()
         self._hide_preview_border()
+        # 禁用 Esc 监听（overlay 关闭后不再拦截 Esc）
+        if self._keyboard_monitor is not None:
+            self._keyboard_monitor.set_enabled(False)
         if self._overlay is not None:
             try:
                 self._overlay.close()
@@ -197,6 +221,11 @@ class TranslationController(QObject):
         if self._auto_hover is not None and self.config.auto_hover_enabled:
             self._auto_hover.reset_idle()
             self._auto_hover.arm()
+
+    def _enable_esc_monitor(self) -> None:
+        """overlay 显示后启用 Esc 监听。"""
+        if self._keyboard_monitor is not None:
+            self._keyboard_monitor.set_enabled(True)
 
     # ------------------------------------------------------------------
     # 悬停翻译模式
@@ -493,6 +522,8 @@ class TranslationController(QObject):
         self._overlay = OverlayWindow(self.config)
         self._overlay.set_items(items)
         self._overlay.show_fullscreen()
+        # 启用 Esc 监听（自定义 WH_KEYBOARD_LL 钩子，替代 keyboard 库的 Esc）
+        self._enable_esc_monitor()
         # overlay 显示期间暂停 auto_hover，避免反复触发刷新计时
         if self._auto_hover is not None:
             self._auto_hover.disarm()

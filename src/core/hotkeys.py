@@ -56,7 +56,9 @@ class HotkeyManager(QObject):
     def _register(self) -> None:
         kb = self._kb
         kb.add_hotkey(self.config.hotkey_select, self._on_select, suppress=False, trigger_on_release=True)
-        kb.add_hotkey(self.config.hotkey_close, self._on_close, suppress=False)
+        # Esc 改由 controller 的 KeyboardMonitor (WH_KEYBOARD_LL) 处理：
+        # keyboard 库的钩子长时间运行会被 Windows 静默卸载，导致按 Esc 没反应。
+        # KeyboardMonitor 与 MouseDragMonitor 同模式，主线程安装+Qt 事件循环泵消息，稳定。
 
         # Ctrl+Shift 悬停模式：监听 modifier 按下/松开
         # 用 low-level hook 监听单独的 ctrl 和 shift 按下
